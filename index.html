@@ -88,7 +88,7 @@
   .verbs button[disabled] { opacity: .35; }
   .v-keep { color: var(--keep) !important; } .v-drop { color: var(--drop) !important; }
   .v-week { color: var(--week) !important; } .v-done { color: var(--done) !important; }
-  .v-note { grid-column: 1 / -1; }
+  .v-skip { color: var(--muted) !important; font-weight: 500 !important; }
   .hint { color: var(--muted); font-size: 12.5px; text-align: center; margin-top: 10px; }
   .banner { border-radius: 12px; padding: 10px 12px; font-size: 14px; margin-bottom: 12px; background: var(--chip); }
   .banner.err { color: var(--drop); }
@@ -114,7 +114,7 @@
   .toast {
     position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 18px); transform: translateX(-50%);
     background: var(--ink); color: var(--bg); border-radius: 999px; padding: 9px 8px 9px 16px; font-size: 14px;
-    display: flex; gap: 8px; align-items: center; box-shadow: var(--shadow); max-width: 92vw; z-index: 5;
+    display: flex; gap: 8px; align-items: center; box-shadow: var(--shadow); max-width: 92vw; z-index: 5; white-space: nowrap;
   }
   .toast button { font: inherit; font-weight: 700; background: none; border: 0; color: inherit; padding: 2px 10px; text-decoration: underline; }
   .center { flex: 1; display: flex; align-items: center; justify-content: center; color: var(--muted); }
@@ -157,7 +157,7 @@ const S = {
   deckSize: clampInt(store.get('deckSize'), 1, 10, DEFAULTS.deckSize),
   cooldownDays: clampInt(store.get('cooldownDays'), 0, 60, DEFAULTS.cooldownDays),
   items: [], projects: {}, trail: {}, comments: {},   // trail: card answers per task; comments: every comment per task
-  deck: [], pos: 0, answers: [], pendingCount: 0, finished: null,
+  deck: [], pos: 0, answers: [], skipped: [], pendingCount: 0, finished: null,
   busy: false, lastUndo: null
 };
 
@@ -251,7 +251,7 @@ function eligible() {
 function deal() {
   const pool = eligible();
   for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
-  S.deck = pool.slice(0, S.deckSize); S.pos = 0; S.answers = []; S.lastUndo = null;
+  S.deck = pool.slice(0, S.deckSize); S.pos = 0; S.answers = []; S.skipped = []; S.lastUndo = null;
 }
 
 async function answer(item, verb, note) {
@@ -389,6 +389,13 @@ function viewCard(errMsg) {
   const btn = (cls, label, verb, disabled) => el('button', { class: cls, type: 'button', disabled: !!disabled, onclick: () => commit(verb) }, label);
   const noteBtn = btn('v-note', 'Send note only', 'note', true);
   const keepBtn = btn('v-keep', 'Keep', 'keep', thirdKeep);
+  // Skip writes nothing: no comment, no label. The card stays in the deck and can come back in any later round.
+  const skipBtn = el('button', { class: 'v-skip', type: 'button', onclick: () => {
+    if (S.busy) return;
+    S.skipped.push(item); S.pos++; S.lastUndo = null;
+    document.getElementById('toastHost').replaceChildren();
+    render();
+  } }, 'Skip');
   noteBox.addEventListener('input', () => {
     noteBtn.disabled = !noteBox.value.trim();
     noteBox.style.height = 'auto'; noteBox.style.height = Math.min(noteBox.scrollHeight + 2, 160) + 'px';
@@ -443,8 +450,8 @@ function viewCard(errMsg) {
     errMsg ? el('div', { class: 'banner err' }, errMsg + ' Nothing was saved for this card.') : null,
     thirdKeep ? el('div', { class: 'banner' }, 'You have kept this one twice. Drop it, or say in a note what it should become.') : null,
     card, noteBox,
-    el('div', { class: 'verbs' }, btn('v-drop', 'Drop', 'drop'), keepBtn, btn('v-week', 'This week', 'week'), btn('v-done', 'Done', 'done'), noteBtn),
-    el('div', { class: 'hint' }, 'Swipe right to keep, left to drop. Nothing changes in Todoist until the processing chat.'));
+    el('div', { class: 'verbs' }, btn('v-drop', 'Drop', 'drop'), keepBtn, btn('v-week', 'This week', 'week'), btn('v-done', 'Done', 'done'), noteBtn, skipBtn),
+    el('div', { class: 'hint' }, 'Swipe right to keep, left to drop. Skip leaves no trace. Nothing changes in Todoist until the processing chat.'));
 }
 
 function viewEnd() {
@@ -454,12 +461,14 @@ function viewEnd() {
   for (const a of S.answers) list.append(el('li', null,
     el('span', { class: 'v', style: 'color:' + color[a.verb] }, VERBS[a.verb]),
     el('span', { class: 't' }, a.item.content, a.note ? el('span', { class: 'n' }, a.note) : null)));
+  for (const it of S.skipped) list.append(el('li', null,
+    el('span', { class: 'v', style: 'color:var(--muted)' }, 'skipped'), el('span', { class: 't', style: 'color:var(--muted)' }, it.content)));
   const left = eligible().length;
   const fin = el('div', { class: 'panel', style: 'display:none' });
   show(
     el('div', { class: 'panel' },
-      el('h2', null, S.answers.length ? 'Round done' : 'Nothing to review'),
-      S.answers.length ? list : el('p', null, 'Every open task is either waiting for the processing chat or was reviewed in the last ' + S.cooldownDays + ' days.'),
+      el('h2', null, (S.answers.length || S.skipped.length) ? 'Round done' : 'Nothing to review'),
+      (S.answers.length || S.skipped.length) ? list : el('p', null, 'Every open task is either waiting for the processing chat or was reviewed in the last ' + S.cooldownDays + ' days.'),
       el('div', { class: 'stats' },
         el('div', { class: 'stat' }, el('div', { class: 'big' }, String(S.pendingCount)), el('div', { class: 'sub' }, 'waiting for the processing chat')),
         el('div', { class: 'stat' }, el('div', { class: 'big' }, String(left)), el('div', { class: 'sub' }, 'still in the deck')))),

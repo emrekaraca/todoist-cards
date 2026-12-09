@@ -12,6 +12,7 @@ A micro-review deck for Todoist. One static page, no server, no build step.
 - A task kept twice comes back without a Keep button: drop it or say what it should become.
 - The last answer can be undone from the toast.
 - Each card shows the task's comment trail: the last three comments (card answers and ordinary ones), earlier ones on tap.
+- Skip moves on without writing anything; the card stays in the deck.
 
 ## Deploy on GitHub Pages
 
