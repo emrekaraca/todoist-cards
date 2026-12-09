@@ -60,7 +60,13 @@
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
   .chip { background: var(--chip); color: var(--muted); border-radius: 999px; font-size: 12.5px; padding: 3px 10px; }
   .chip.warn { color: var(--drop); }
-  .history { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+  .history { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 14px; user-select: text; -webkit-user-select: text; }
+  .hh { color: var(--muted); font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+  ul.trail { list-style: none; margin: 6px 0 0; padding: 0; }
+  ul.trail li { display: flex; gap: 10px; padding: 5px 0; align-items: baseline; }
+  ul.trail .when { flex: none; width: 46px; white-space: nowrap; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+  ul.trail .tx { white-space: pre-wrap; overflow-wrap: anywhere; }
+  ul.trail .vb { font-weight: 700; font-size: 12.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--accent); }
   .stamp {
     position: absolute; top: 16px; font-weight: 800; font-size: 20px; letter-spacing: .06em; text-transform: uppercase;
     padding: 2px 10px; border: 3px solid; border-radius: 8px; opacity: 0; pointer-events: none;
@@ -150,7 +156,7 @@ const S = {
   token: store.get('token') || '',
   deckSize: clampInt(store.get('deckSize'), 1, 10, DEFAULTS.deckSize),
   cooldownDays: clampInt(store.get('cooldownDays'), 0, 60, DEFAULTS.cooldownDays),
-  items: [], projects: {}, trail: {},      // trail: taskId -> [{date, verb, note}]
+  items: [], projects: {}, trail: {}, comments: {},   // trail: card answers per task; comments: every comment per task
   deck: [], pos: 0, answers: [], pendingCount: 0, finished: null,
   busy: false, lastUndo: null
 };
@@ -205,15 +211,17 @@ async function loadAll() {
   S.projects = {};
   for (const p of data.projects || []) S.projects[p.id] = p.name;
   S.items = (data.items || []).filter(i => !i.checked && !i.is_deleted && !i.is_completed);
-  S.trail = {};
-  for (const n of data.notes || []) {
-    if (n.is_deleted) continue;
-    const m = CARD_RE.exec((n.content || '').trim());
-    if (!m) continue;
+  S.trail = {}; S.comments = {};
+  const notes = (data.notes || []).filter(n => !n.is_deleted && (n.content || '').trim());
+  notes.sort((a, b) => String(a.posted_at || '') < String(b.posted_at || '') ? -1 : 1);
+  for (const n of notes) {
     const id = n.item_id || n.task_id;
-    (S.trail[id] = S.trail[id] || []).push({ date: m[1], verb: m[2], note: (m[3] || '').trim() });
+    const text = n.content.trim();
+    const m = CARD_RE.exec(text);
+    const date = m ? m[1] : String(n.posted_at || '').slice(0, 10);
+    (S.comments[id] = S.comments[id] || []).push(m ? { date, verb: m[2], text: (m[3] || '').trim() } : { date, verb: null, text });
+    if (m) (S.trail[id] = S.trail[id] || []).push({ date: m[1], verb: m[2], note: (m[3] || '').trim() });
   }
-  for (const id in S.trail) S.trail[id].sort((a, b) => a.date < b.date ? -1 : 1);
   S.pendingCount = S.items.filter(i => (i.labels || []).includes(LABEL)).length;
 }
 
@@ -258,6 +266,7 @@ async function answer(item, verb, note) {
   ]);
   item.labels = labels;
   (S.trail[item.id] = S.trail[item.id] || []).push({ date: today(), verb: VERBS[verb], note });
+  (S.comments[item.id] = S.comments[item.id] || []).push({ date: today(), verb: VERBS[verb], text: note });
   S.pendingCount++;
   const rec = { item, verb, note };
   S.answers.push(rec);
@@ -270,7 +279,7 @@ async function undoLast() {
   if (u.noteId) cmds.unshift({ type: 'note_delete', uuid: uuid(), args: { id: u.noteId } });
   await runCommands(cmds);
   u.rec.item.labels = u.prevLabels;
-  (S.trail[u.rec.item.id] || []).pop();
+  (S.trail[u.rec.item.id] || []).pop(); (S.comments[u.rec.item.id] || []).pop();
   S.answers.pop(); S.pendingCount = Math.max(0, S.pendingCount - 1);
   S.pos = Math.max(0, S.pos - 1); S.lastUndo = null;
 }
@@ -349,8 +358,26 @@ function viewCard(errMsg) {
   if (item.due && item.due.date) chips.append(el('span', { class: 'chip' }, 'due ' + String(item.due.date).slice(0, 10)));
   if (keeps) chips.append(el('span', { class: 'chip' + (thirdKeep ? ' warn' : '') }, 'kept ' + keeps + '×'));
 
-  const last = tr[tr.length - 1];
-  const history = last ? el('div', { class: 'history' }, 'Last time (' + last.date + '): ' + last.verb + (last.note ? ': ' + last.note : '')) : null;
+  const all = S.comments[item.id] || [];
+  let history = null;
+  if (all.length) {
+    const list = el('ul', { class: 'trail' });
+    const row = c => {
+      const body = el('span', { class: 'tx' });
+      const longC = c.text.length > 220;
+      body.textContent = longC ? c.text.slice(0, 220).trimEnd() + '…' : c.text;
+      if (longC) body.addEventListener('click', () => { body.textContent = c.text; });
+      return el('li', null, el('span', { class: 'when' }, c.date.slice(5)),
+        el('span', null, c.verb ? el('b', { class: 'vb' }, c.verb) : null, c.verb && c.text ? ' ' : null, c.text ? body : null));
+    };
+    const SHOW = 3;
+    const older = all.length > SHOW ? all.slice(0, all.length - SHOW) : [];
+    for (const c of all.slice(-SHOW)) list.append(row(c));
+    const olderBtn = older.length ? el('button', { class: 'more', type: 'button', onclick: () => {
+      for (const c of older.slice().reverse()) list.prepend(row(c)); olderBtn.remove();
+    } }, 'Show ' + older.length + ' earlier') : null;
+    history = el('div', { class: 'history' }, el('div', { class: 'hh' }, 'Trail'), olderBtn, list);
+  }
 
   const noteBox = el('textarea', { rows: '1', placeholder: 'Add a note in your own words (optional)', enterkeyhint: 'done' });
   const stampK = el('div', { class: 'stamp keep' }, 'Keep'), stampD = el('div', { class: 'stamp drop' }, 'Drop');

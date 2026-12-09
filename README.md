@@ -11,6 +11,7 @@ A micro-review deck for Todoist. One static page, no server, no build step.
 - Completing, dating, rewriting and deleting happen later, in the processing chat.
 - A task kept twice comes back without a Keep button: drop it or say what it should become.
 - The last answer can be undone from the toast.
+- Each card shows the task's comment trail: the last three comments (card answers and ordinary ones), earlier ones on tap.
 
 ## Deploy on GitHub Pages
 
@@ -33,4 +34,4 @@ The token is stored in the browser's localStorage on the device and sent only to
 
 Todoist API v1, `POST /api/v1/sync`: one full read (`items`, `notes`, `projects`), and per answer one request with two commands (`note_add`, `item_update`). Undo sends `note_delete` and `item_update`. The end screen reads `/api/v1/tasks/completed/by_completion_date` and hides the list if that call fails.
 
-Tested against a mocked API only. The first run with a real token is the real test: if Todoist refuses a write, the card shows the API's own error text.
+If Todoist refuses a write, the card shows the API's own error text.
