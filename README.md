@@ -13,6 +13,7 @@ A micro-review deck for Todoist. One static page, no server, no build step.
 - The last answer can be undone from the toast.
 - Each card shows the task's comment trail: the last three comments (card answers and ordinary ones), earlier ones on tap.
 - Skip moves on without writing anything; the card stays in the deck.
+- Park hides a card until a date you pick. It writes `[card] YYYY-MM-DD park until YYYY-MM-DD[: note]` and no label, because nothing needs processing. On that date the card is back in the deck.
 
 ## Deploy on GitHub Pages
 

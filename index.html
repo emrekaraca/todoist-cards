@@ -18,13 +18,13 @@
 <style>
   :root {
     --bg: #f4f1ea; --card: #ffffff; --ink: #1d1e21; --muted: #6d6f76; --line: #e2ddd2;
-    --accent: #2f5d50; --keep: #2f5d50; --drop: #a8432f; --week: #8a6410; --done: #2b5a8a;
+    --accent: #2f5d50; --keep: #2f5d50; --drop: #a8432f; --week: #8a6410; --done: #2b5a8a; --park: #6a4c93;
     --chip: #ece7dc; --shadow: 0 10px 30px rgba(40, 35, 20, .12);
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #16171a; --card: #22242a; --ink: #eceae4; --muted: #9a9ca4; --line: #33363e;
-      --accent: #7fc4ae; --keep: #7fc4ae; --drop: #ef8f7a; --week: #e0b85a; --done: #8bb8e8;
+      --accent: #7fc4ae; --keep: #7fc4ae; --drop: #ef8f7a; --week: #e0b85a; --done: #8bb8e8; --park: #c3a6e8;
       --chip: #2d3038; --shadow: 0 10px 30px rgba(0, 0, 0, .45);
     }
   }
@@ -89,6 +89,11 @@
   .v-keep { color: var(--keep) !important; } .v-drop { color: var(--drop) !important; }
   .v-week { color: var(--week) !important; } .v-done { color: var(--done) !important; }
   .v-skip { color: var(--muted) !important; font-weight: 500 !important; }
+  .v-park { color: var(--park) !important; }
+  .v-note { grid-column: 1 / -1; }
+  .parkrow { margin-top: 12px; }
+  .parkrow label { display: block; font-size: 13px; color: var(--muted); margin: 0 0 6px 2px; }
+  .parkdate { width: 100%; font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 11px 12px; min-height: 46px; -webkit-appearance: none; appearance: none; }
   .hint { color: var(--muted); font-size: 12.5px; text-align: center; margin-top: 10px; }
   .banner { border-radius: 12px; padding: 10px 12px; font-size: 14px; margin-bottom: 12px; background: var(--chip); }
   .banner.err { color: var(--drop); }
@@ -138,13 +143,15 @@
    Every answer leaves a breadcrumb on the task and changes nothing else:
      comment  "[card] YYYY-MM-DD <verb>[: note]"
      label    "cards"  (= has unprocessed input)
+   Park is the exception: "[card] YYYY-MM-DD park until YYYY-MM-DD[: note]", no label; the deck hides the task until that date.
    Completing, dating, rewriting and deleting happen later, in the processing chat. */
 
 const API = 'https://api.todoist.com/api/v1';
 const LABEL = 'cards';
-const VERBS = { done: 'done', week: 'this week', keep: 'keep', drop: 'drop', note: 'note' };
+const VERBS = { done: 'done', week: 'this week', keep: 'keep', drop: 'drop', note: 'note', park: 'park until' };
 const DEFAULTS = { deckSize: 5, cooldownDays: 7 };
-const CARD_RE = /^\[card\]\s+(\d{4}-\d{2}-\d{2})\s+(done|this week|keep|drop|note)\b(?::\s*([\s\S]*))?/;
+const CARD_RE = /^\[card\]\s+(\d{4}-\d{2}-\d{2})\s+(done|this week|keep|drop|note|park until \d{4}-\d{2}-\d{2})\b(?::\s*([\s\S]*))?/;
+const PARK_RE = /^park until (\d{4}-\d{2}-\d{2})$/;
 
 const store = {
   get(k) { try { return localStorage.getItem('cards.' + k); } catch (e) { return null; } },
@@ -163,6 +170,11 @@ const S = {
 
 function clampInt(v, lo, hi, d) { const n = parseInt(v, 10); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; }
 function today() { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+function addDays(n) { const d = new Date(); d.setDate(d.getDate() + n); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+function parkedUntil(id) {   // date string if the latest card answer parks the task, else null
+  const tr = S.trail[id]; if (!tr || !tr.length) return null;
+  const m = PARK_RE.exec(tr[tr.length - 1].verb); return m ? m[1] : null;
+}
 function daysBetween(a, b) { return Math.round((new Date(b + 'T00:00:00') - new Date(a + 'T00:00:00')) / 86400000); }
 function uuid() { return (crypto.randomUUID ? crypto.randomUUID() : 'u' + Date.now() + Math.random().toString(16).slice(2)); }
 function el(tag, attrs, ...kids) {
@@ -242,6 +254,8 @@ function eligible() {
   return S.items.filter(i => {
     if ((i.labels || []).includes(LABEL)) return false;          // waiting for the processing chat
     if (i.due && i.due.is_recurring) return false;               // routines are not review material
+    const until = parkedUntil(i.id);
+    if (until) return until <= t;
     const tr = S.trail[i.id];
     if (tr && tr.length && daysBetween(tr[tr.length - 1].date, t) < S.cooldownDays) return false;
     return true;
@@ -254,33 +268,34 @@ function deal() {
   S.deck = pool.slice(0, S.deckSize); S.pos = 0; S.answers = []; S.skipped = []; S.lastUndo = null;
 }
 
-async function answer(item, verb, note) {
+async function answer(item, verb, note, until) {
   note = (note || '').replace(/\s+/g, ' ').trim();
-  const content = '[card] ' + today() + ' ' + VERBS[verb] + (note ? ': ' + note : '');
+  const word = verb === 'park' ? VERBS.park + ' ' + until : VERBS[verb];
+  const content = '[card] ' + today() + ' ' + word + (note ? ': ' + note : '');
   const prevLabels = (item.labels || []).slice();
-  const labels = prevLabels.includes(LABEL) ? prevLabels : prevLabels.concat(LABEL);
+  const park = verb === 'park';   // parking takes effect in the app itself, so it does not ask for processing
+  const labels = park || prevLabels.includes(LABEL) ? prevLabels : prevLabels.concat(LABEL);
   const tempId = uuid();
-  const out = await runCommands([
-    { type: 'note_add', uuid: uuid(), temp_id: tempId, args: { item_id: item.id, content } },
-    { type: 'item_update', uuid: uuid(), args: { id: item.id, labels } }
-  ]);
+  const cmds = [{ type: 'note_add', uuid: uuid(), temp_id: tempId, args: { item_id: item.id, content } }];
+  if (!park) cmds.push({ type: 'item_update', uuid: uuid(), args: { id: item.id, labels } });
+  const out = await runCommands(cmds);
   item.labels = labels;
-  (S.trail[item.id] = S.trail[item.id] || []).push({ date: today(), verb: VERBS[verb], note });
-  (S.comments[item.id] = S.comments[item.id] || []).push({ date: today(), verb: VERBS[verb], text: note });
-  S.pendingCount++;
-  const rec = { item, verb, note };
+  (S.trail[item.id] = S.trail[item.id] || []).push({ date: today(), verb: word, note });
+  (S.comments[item.id] = S.comments[item.id] || []).push({ date: today(), verb: word, text: note });
+  if (!park) S.pendingCount++;
+  const rec = { item, verb, note, word, park };
   S.answers.push(rec);
   S.lastUndo = { rec, prevLabels, noteId: (out.temp_id_mapping || {})[tempId] };
 }
 
 async function undoLast() {
   const u = S.lastUndo; if (!u) return;
-  const cmds = [{ type: 'item_update', uuid: uuid(), args: { id: u.rec.item.id, labels: u.prevLabels } }];
+  const cmds = u.rec.park ? [] : [{ type: 'item_update', uuid: uuid(), args: { id: u.rec.item.id, labels: u.prevLabels } }];
   if (u.noteId) cmds.unshift({ type: 'note_delete', uuid: uuid(), args: { id: u.noteId } });
-  await runCommands(cmds);
+  if (cmds.length) await runCommands(cmds);
   u.rec.item.labels = u.prevLabels;
   (S.trail[u.rec.item.id] || []).pop(); (S.comments[u.rec.item.id] || []).pop();
-  S.answers.pop(); S.pendingCount = Math.max(0, S.pendingCount - 1);
+  S.answers.pop(); if (!u.rec.park) S.pendingCount = Math.max(0, S.pendingCount - 1);
   S.pos = Math.max(0, S.pos - 1); S.lastUndo = null;
 }
 
@@ -389,6 +404,19 @@ function viewCard(errMsg) {
   const btn = (cls, label, verb, disabled) => el('button', { class: cls, type: 'button', disabled: !!disabled, onclick: () => commit(verb) }, label);
   const noteBtn = btn('v-note', 'Send note only', 'note', true);
   const keepBtn = btn('v-keep', 'Keep', 'keep', thirdKeep);
+  // Park: hidden until a date. Opens a small date row in place of the buttons.
+  const verbsEl = el('div', { class: 'verbs' });
+  const parkDate = el('input', { type: 'date', class: 'parkdate', min: addDays(1), value: addDays(14) });
+  const parkRow = el('div', { class: 'parkrow', style: 'display:none' },
+    el('label', null, 'Park until'), parkDate,
+    el('div', { class: 'verbs' },
+      el('button', { class: 'v-skip', type: 'button', onclick: () => { parkRow.style.display = 'none'; verbsEl.style.display = ''; } }, 'Cancel'),
+      el('button', { class: 'v-park', type: 'button', onclick: () => {
+        const d = parkDate.value;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || d <= today()) { parkDate.focus(); return; }
+        commit('park', d);
+      } }, 'Park')));
+  const parkBtn = el('button', { class: 'v-park', type: 'button', onclick: () => { verbsEl.style.display = 'none'; parkRow.style.display = ''; } }, 'Park…');
   // Skip writes nothing: no comment, no label. The card stays in the deck and can come back in any later round.
   const skipBtn = el('button', { class: 'v-skip', type: 'button', onclick: () => {
     if (S.busy) return;
@@ -401,15 +429,14 @@ function viewCard(errMsg) {
     noteBox.style.height = 'auto'; noteBox.style.height = Math.min(noteBox.scrollHeight + 2, 160) + 'px';
   });
 
-  async function commit(verb) {
+  async function commit(verb, until) {
     if (S.busy) return;
     if (verb === 'keep' && thirdKeep) return;
     S.busy = true;
     try {
-      await answer(item, verb, noteBox.value);
+      await answer(item, verb, noteBox.value, until);
       S.pos++;
-      const rec = S.answers[S.answers.length - 1];
-      toast(VERBS[verb].replace(/^./, c => c.toUpperCase()) + ' saved', 'Undo', async () => {
+      toast(verb === 'park' ? 'Parked until ' + until : VERBS[verb].replace(/^./, c => c.toUpperCase()) + ' saved', 'Undo', async () => {
         try { await undoLast(); render(); } catch (e) { toast(e.message); }
       });
       render();
@@ -450,17 +477,17 @@ function viewCard(errMsg) {
     errMsg ? el('div', { class: 'banner err' }, errMsg + ' Nothing was saved for this card.') : null,
     thirdKeep ? el('div', { class: 'banner' }, 'You have kept this one twice. Drop it, or say in a note what it should become.') : null,
     card, noteBox,
-    el('div', { class: 'verbs' }, btn('v-drop', 'Drop', 'drop'), keepBtn, btn('v-week', 'This week', 'week'), btn('v-done', 'Done', 'done'), noteBtn, skipBtn),
-    el('div', { class: 'hint' }, 'Swipe right to keep, left to drop. Skip leaves no trace. Nothing changes in Todoist until the processing chat.'));
+    (verbsEl.append(btn('v-drop', 'Drop', 'drop'), keepBtn, btn('v-week', 'This week', 'week'), btn('v-done', 'Done', 'done'), parkBtn, skipBtn, noteBtn), verbsEl), parkRow,
+    el('div', { class: 'hint' }, 'Swipe right to keep, left to drop. Park hides a card until a date. Skip leaves no trace. Nothing else changes in Todoist until the processing chat.'));
 }
 
 function viewEnd() {
   document.getElementById('dots').replaceChildren();
-  const color = { done: 'var(--done)', week: 'var(--week)', keep: 'var(--keep)', drop: 'var(--drop)', note: 'var(--muted)' };
+  const color = { done: 'var(--done)', week: 'var(--week)', keep: 'var(--keep)', drop: 'var(--drop)', note: 'var(--muted)', park: 'var(--park)' };
   const list = el('ul', { class: 'list' });
   for (const a of S.answers) list.append(el('li', null,
-    el('span', { class: 'v', style: 'color:' + color[a.verb] }, VERBS[a.verb]),
-    el('span', { class: 't' }, a.item.content, a.note ? el('span', { class: 'n' }, a.note) : null)));
+    el('span', { class: 'v', style: 'color:' + color[a.verb] }, a.park ? 'parked' : VERBS[a.verb]),
+    el('span', { class: 't' }, a.item.content, a.park ? el('span', { class: 'n' }, 'until ' + a.word.slice(-10)) : null, a.note ? el('span', { class: 'n' }, a.note) : null)));
   for (const it of S.skipped) list.append(el('li', null,
     el('span', { class: 'v', style: 'color:var(--muted)' }, 'skipped'), el('span', { class: 't', style: 'color:var(--muted)' }, it.content)));
   const left = eligible().length;
